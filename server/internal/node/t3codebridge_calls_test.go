@@ -29,7 +29,7 @@ func TestT3CodeHistoryAcrossReadBudget(t *testing.T) {
 		}
 	}
 	check(nil, nil, 5, true, 2, 3, 5)
-	check(new(2), nil, 5, false, 1)
-	check(nil, new(0), 4, false, 1, 2, 3)
-	check(nil, new(4), 5, false, 5)
+	check(ptr(2), nil, 5, false, 1)
+	check(nil, ptr(0), 4, false, 1, 2, 3)
+	check(nil, ptr(4), 5, false, 5)
 }
