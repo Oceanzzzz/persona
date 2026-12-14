@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.core.app.RemoteInput
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -172,7 +174,7 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
                     notificationIntent: Intent? = null,
                     notificationStore: ExtensionNotificationActionStore = ExtensionNotificationActionStore.shared,
                     notificationLocked: (suspend () -> Boolean)? = null,
-                    conversations: ExtensionConversationPage? = null) {
+                    conversations: ExtensionConversationPage? = null, slots: ExtensionSlots? = null) {
     // Depth 0 is the sidebar root: the shell's sidebar button replaces Back (iOS sidebarRootPage). Deeper pages keep Back.
     // onPop and "Set Up with…" still call [onBack]. On a lone root that switches to the conversation (AppNavigator.back).
     val back = { conversations?.show(false); onBack() }
@@ -223,11 +225,20 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
     }
     val pageManager = notification?.record?.scope?.manager ?: manager
     val pageState = notification?.record?.state ?: initialState
-    val requiresHttp = notification?.requiresHttp == true
+    val stream = extensions?.nativeStream?.collectAsState(initial = null)?.value
+    var standardPage by rememberSaveable(extensions, extensionId, uiId, pageManager) { mutableStateOf<String?>(null) }
+    if (extensions != null && standardPage == null && notification == null && availableAdapter == null &&
+        extensionId != SUBSCRIPTIONS_UI && !DashboardPages.httpOnly(extensionId)) {
+        val destination = webBundleDestination(extensions, slots, extensionId, uiId, ExtensionOwners.of(pageManager))
+        if (destination != null) {
+            if (shown) ExtensionWebBundleEntry(extensions, destination, title, barBack) { standardPage = it }
+            return
+        }
+    }
+    val requiresHttp = notification?.requiresHttp == true || standardPage != null
     // The source subscription pages (#2041), foreground notification actions and the hub's own ids ("-pages", #15017) are
     // drawn over HTTP only.
-    val defaultBinding = extensions?.nativeStream?.collectAsState(initial = null)?.value
-        ?.takeUnless { extensionId == SUBSCRIPTIONS_UI || requiresHttp || DashboardPages.httpOnly(extensionId) }
+    val defaultBinding = stream?.takeUnless { extensionId == SUBSCRIPTIONS_UI || requiresHttp || DashboardPages.httpOnly(extensionId) }
     val binding = remember(defaultBinding, pageManager) { nativePageBinding(defaultBinding, pageManager) }
     val owned = if (availableAdapter == null && binding != null && !requiresHttp) androidx.lifecycle.viewmodel.compose.viewModel(
         key = "native-extension:${binding.group}:${binding.owner}:${binding.manager}:${System.identityHashCode(binding.connection)}:$extensionId:$uiId:$depth",
@@ -279,8 +290,9 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
     // Inbox Sources (#5278, #5661): these pages alone are told the composer's assistant name, even when it is blank.
     val assistantName = LocalPersonaName.current
     val pageContext = if (extensionId == SUBSCRIPTIONS_UI) ExtensionUiContext(assistant = assistantName.ifBlank { "" }) else null
-    val model = remember(api, extensionId, uiId, pageState, pageContext, page) {
-        ExtensionViewModel(api, extensionId, uiId, context = pageContext, initialState = pageState, conversations = page)
+    val renderedId = standardPage ?: uiId
+    val model = remember(api, extensionId, renderedId, pageState, pageContext, page) {
+        ExtensionViewModel(api, extensionId, renderedId, context = pageContext, initialState = pageState, conversations = page)
     }
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -395,6 +407,12 @@ private fun LazyListScope.viewStatus(key: String, state: ExtensionViewState, onR
         state.view == null && state.error != null -> item("$key-error") {
             JNotice(state.error.text(), Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou,
                 actionLabel = stringResource(R.string.settings_ext_retry), onAction = onRetry)
+        }
+        state.view == null && state.unsupportedMessage != null -> item("$key-unsupported-client") {
+            JNotice(
+                state.unsupportedMessage.ifBlank { stringResource(R.string.settings_ext_view_unsupported_client) },
+                Modifier.padding(top = Tokens.Space.m).testTag("extension-ui-unsupported-client"),
+            )
         }
         state.view == null && !state.unsupported -> item("$key-loading") { JLoading() }
         state.error != null -> item("$key-error") {
