@@ -489,15 +489,16 @@ func t3codeTitleOf(prompt string) string {
 
 // t3codeTimelineItem is an item of a thread's timeline as t3_thread_read answers it (OrchestratorMcpThreadTimelineItem).
 type t3codeTimelineItem struct {
-	Position      int     `json:"position"`
-	Visibility    string  `json:"visibility"`
-	ItemID        string  `json:"itemId"`
-	Type          string  `json:"type"`
-	Status        string  `json:"status"`
-	Title         *string `json:"title"`
-	Text          *string `json:"text"`
-	TextTruncated bool    `json:"textTruncated"`
-	UpdatedAt     string  `json:"updatedAt"`
+	Position       int     `json:"position"`
+	Visibility     string  `json:"visibility"`
+	ItemID         string  `json:"itemId"`
+	Type           string  `json:"type"`
+	Status         string  `json:"status"`
+	Title          *string `json:"title"`
+	Text           *string `json:"text"`
+	TextTruncated  bool    `json:"textTruncated"`
+	NextTextOffset int     `json:"nextTextOffset"`
+	UpdatedAt      string  `json:"updatedAt"`
 }
 
 type t3codeReadResult struct {
@@ -677,6 +678,37 @@ func t3codeAnswerText(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// A single message can span several reads. T3 supplies the offset into the original text.
+func (b *t3codeBridge) messageText(ctx context.Context, threadID string, it t3codeTimelineItem) (string, error) {
+	var text strings.Builder
+	offset := 0
+	for page := 0; ; page++ {
+		if it.Text != nil {
+			text.WriteString(*it.Text)
+		}
+		if !it.TextTruncated {
+			return text.String(), nil
+		}
+		if it.NextTextOffset <= offset || page+1 >= t3codeReadPages {
+			break
+		}
+		offset = it.NextTextOffset
+		args := map[string]any{
+			"threadId": threadID, "itemId": it.ItemID, "textOffset": offset,
+			"view": "activity", "maxCharsPerItem": 20000, "runLimit": 1, "limit": 1,
+		}
+		var res t3codeReadResult
+		if err := b.mcp.call(ctx, "t3_thread_read", args, &res); err != nil {
+			return "", err
+		}
+		if len(res.Items) != 1 || res.Items[0].ItemID != it.ItemID {
+			break
+		}
+		it = res.Items[0]
+	}
+	return text.String() + "…", nil
+}
+
 // sessionItems reads a page of a thread's timeline. Seq is a timeline position plus one, so to_seq is the thread's item
 // count for history and the last position read plus one for an incremental update.
 func (b *t3codeBridge) sessionItems(ctx context.Context, threadID string, limit int, beforeSeq, afterSeq *int) (any, error) {
@@ -732,6 +764,13 @@ func (b *t3codeBridge) sessionItems(ctx context.Context, threadID string, limit 
 			}
 			advanced = true
 			if pi, ok := t3codeItem(it); ok {
+				if pi.Kind == proto.KindText && it.TextTruncated {
+					full, err := b.messageText(ctx, threadID, it)
+					if err != nil {
+						return nil, err
+					}
+					pi.Text = full
+				}
 				items = append(items, pi)
 			}
 		}
